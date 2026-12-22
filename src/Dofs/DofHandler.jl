@@ -19,7 +19,11 @@ mutable struct SubDofHandler{DH} <: AbstractDofHandler
     # Populated in add!
     const field_names::Vector{Symbol}
     const field_interpolations::Vector{Interpolation}
-    const field_n_components::Vector{Int} # Redundant with interpolations, remove?
+    # Extracted from the interpolations in add!, where their type is known. This keeps the dof
+    # distribution free of dynamic dispatch on the abstractly typed `field_interpolations`.
+    const field_infos::Vector{InterpolationInfo}
+    const field_n_components::Vector{Int}
+    const field_orders::Vector{Int}
     # Computed in close!
     ndofs_per_cell::Int
     # const dof_ranges::Vector{UnitRange{Int}} # TODO: Why not?
@@ -68,7 +72,7 @@ function SubDofHandler(dh::DH, cellset::AbstractVecOrSet{Int}) where {DH <: Abst
         end
     end
     # Construct and insert into the parent dh
-    sdh = SubDofHandler{typeof(dh)}(dh, convert_to_orderedset(cellset), Symbol[], Interpolation[], Int[], -1)
+    sdh = SubDofHandler{typeof(dh)}(dh, convert_to_orderedset(cellset), Symbol[], Interpolation[], InterpolationInfo[], Int[], Int[], -1)
     push!(dh.subdofhandlers, sdh)
     return sdh
 end
@@ -338,7 +342,7 @@ the fields.
 getfieldnames(dh::DofHandler) = dh.field_names
 getfieldnames(sdh::SubDofHandler) = sdh.field_names
 
-n_components(sdh::SubDofHandler, field_idx::Int) = n_components(sdh.field_interpolations[field_idx])::Int
+n_components(sdh::SubDofHandler, field_idx::Int) = sdh.field_n_components[field_idx]
 n_components(sdh::SubDofHandler, field_name::Symbol) = n_components(sdh, find_field(sdh, field_name))
 
 """
@@ -414,6 +418,33 @@ function algebraic_value(dh::DofHandler, a::AbstractVector, name::Symbol)
     return _reconstruct_algebraic_value(dh.algebraic_variables[idx], a, dh.algebraic_dofs[idx])
 end
 
+# Dofs have to be numbered by vertices, edges, faces and volume, in this order
+function _check_dof_ordering(base_ip::Interpolation)
+    next_dof_index = 1
+    for vdofs in vertexdof_indices(base_ip)
+        for dof_index in vdofs
+            @assert dof_index == next_dof_index "Vertex dof ordering not supported. Please consult the dev docs."
+            next_dof_index += 1
+        end
+    end
+    for vdofs in edgedof_interior_indices(base_ip)
+        for dof_index in vdofs
+            @assert dof_index == next_dof_index "Edge dof ordering not supported. Please consult the dev docs."
+            next_dof_index += 1
+        end
+    end
+    for vdofs in facedof_interior_indices(base_ip)
+        for dof_index in vdofs
+            @assert dof_index == next_dof_index "Face dof ordering not supported. Please consult the dev docs."
+            next_dof_index += 1
+        end
+    end
+    for dof_index in volumedof_interior_indices(base_ip)
+        @assert next_dof_index <= dof_index <= getnbasefunctions(base_ip) "Cell dof ordering not supported. Please consult the dev docs."
+    end
+    return nothing
+end
+
 """
     add!(sdh::SubDofHandler, name::Symbol, ip::Interpolation)
 
@@ -432,13 +463,13 @@ function add!(sdh::SubDofHandler, name::Symbol, ip::Interpolation)
     # Verify that fields with the same name in other SubDofHandler have compatible
     # interpolation
     for _sdh in sdh.dh.subdofhandlers
-        for (_name, _ip) in zip(_sdh.field_names, _sdh.field_interpolations)
+        for (_name, _n_components, _order) in zip(_sdh.field_names, _sdh.field_n_components, _sdh.field_orders)
             _name != name && continue
             # same field name, check for same field dimension
-            if n_components(ip) != n_components(_ip)
+            if n_components(ip) != _n_components
                 error("Field :$name has a different number of components in another SubDofHandler. Use a different field name.")
             end
-            if getorder(ip) != getorder(_ip)
+            if getorder(ip) != _order
                 @warn "Field :$name uses a different interpolation order in another SubDofHandler."
             end
             # TODO: warn if interpolation type is not the same?
@@ -451,9 +482,14 @@ function add!(sdh::SubDofHandler, name::Symbol, ip::Interpolation)
         error("The refshape of the interpolation $(getrefshape(ip)) is incompatible with the refshape $refshape_sdh of the cells.")
     end
 
+    _check_dof_ordering(get_base_interpolation(ip))
+
     # Store in the SubDofHandler, it is collected to the parent DofHandler in close!.
     push!(sdh.field_names, name)
     push!(sdh.field_interpolations, ip)
+    push!(sdh.field_infos, InterpolationInfo(ip))
+    push!(sdh.field_n_components, n_components(ip))
+    push!(sdh.field_orders, getorder(ip))
     return sdh
 end
 
@@ -623,36 +659,7 @@ end
 Main entry point to distribute dofs for a single [`SubDofHandler`](@ref) on its subdomain.
 """
 function _close_subdofhandler!(dh::DofHandler{sdim}, sdh::SubDofHandler, sdh_index::Int, nextdof::Int, vertexdicts, edgedicts, facedicts, field_ncells) where {sdim}
-    ip_infos = InterpolationInfo[]
-    for interpolation in sdh.field_interpolations
-        ip_info = InterpolationInfo(interpolation)
-        base_ip = get_base_interpolation(interpolation)
-        begin
-            next_dof_index = 1
-            for vdofs in vertexdof_indices(base_ip)
-                for dof_index in vdofs
-                    @assert dof_index == next_dof_index "Vertex dof ordering not supported. Please consult the dev docs."
-                    next_dof_index += 1
-                end
-            end
-            for vdofs in edgedof_interior_indices(base_ip)
-                for dof_index in vdofs
-                    @assert dof_index == next_dof_index "Edge dof ordering not supported. Please consult the dev docs."
-                    next_dof_index += 1
-                end
-            end
-            for vdofs in facedof_interior_indices(base_ip)
-                for dof_index in vdofs
-                    @assert dof_index == next_dof_index "Face dof ordering not supported. Please consult the dev docs."
-                    next_dof_index += 1
-                end
-            end
-            for dof_index in volumedof_interior_indices(base_ip)
-                @assert next_dof_index <= dof_index <= getnbasefunctions(base_ip) "Cell dof ordering not supported. Please consult the dev docs."
-            end
-        end
-        push!(ip_infos, ip_info)
-    end
+    ip_infos = sdh.field_infos
 
     # TODO: Given the InterpolationInfo it should be possible to compute ndofs_per_cell, but
     # doesn't quite work for embedded elements right now (they don't distribute all dofs
