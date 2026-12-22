@@ -134,6 +134,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
    `CellValues`; `MultiFieldCellValues` remains as an alias for this case and behaves as
    before. The type parameters of `CellValues` have changed (internal, but may affect
    code dispatching on them). ([#1469])
+ - Adding fields to and closing a `DofHandler` is now free of dynamic dispatch, which is a
+   step towards ahead-of-time compilation with trimming. As a consequence, an interpolation
+   with an unsupported dof ordering now errors in `add!` instead of in `close!`.
 
 ### Fixes
 

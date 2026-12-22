@@ -1,6 +1,6 @@
 # JET.jl tests that run on CI only for released julia versions
 using Ferrite
-using JET: @test_call
+using JET: @test_call, @test_opt
 using Test
 
 include("test_utils.jl")
@@ -77,3 +77,18 @@ include("test_utils.jl")
         end
     end
 end # of testset
+
+@testset "DofHandler" begin
+    # The interpolations are stored abstractly typed, which must not reach the dof distribution
+    grid = generate_grid(Quadrilateral, (2, 2))
+    dh = DofHandler(grid)
+    sdh1 = SubDofHandler(dh, 1:2)
+    sdh2 = SubDofHandler(dh, 3:4)
+    ipu = Lagrange{RefQuadrilateral, 2}()^2
+    ipp = Lagrange{RefQuadrilateral, 1}()
+    @test_opt target_modules = (Ferrite,) add!(sdh1, :u, ipu)
+    add!(sdh1, :u, ipu)
+    add!(sdh2, :u, ipu)
+    add!(sdh2, :p, ipp)
+    @test_opt target_modules = (Ferrite,) close!(dh)
+end

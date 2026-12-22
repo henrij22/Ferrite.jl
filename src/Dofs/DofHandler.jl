@@ -19,8 +19,7 @@ mutable struct SubDofHandler{DH} <: AbstractDofHandler
     # Populated in add!
     const field_names::Vector{Symbol}
     const field_interpolations::Vector{Interpolation}
-    # Extracted from the interpolations in add!, where their type is known. This keeps the dof
-    # distribution free of dynamic dispatch on the abstractly typed `field_interpolations`.
+    # Extracted from the interpolations to avoid dynamic dispatch in close!
     const field_infos::Vector{InterpolationInfo}
     const field_n_components::Vector{Int}
     const field_orders::Vector{Int}
