@@ -417,6 +417,15 @@ function algebraic_value(dh::DofHandler, a::AbstractVector, name::Symbol)
     return _reconstruct_algebraic_value(dh.algebraic_variables[idx], a, dh.algebraic_dofs[idx])
 end
 
+# Only the DofHandler distributes dofs by the entities of the cells. Other handlers may support
+# interpolations for which this information is not defined.
+_add_interpolation_info!(::SubDofHandler, ::Interpolation) = nothing
+function _add_interpolation_info!(sdh::SubDofHandler{<:DofHandler}, ip::Interpolation)
+    _check_dof_ordering(get_base_interpolation(ip))
+    push!(sdh.field_infos, InterpolationInfo(ip))
+    return
+end
+
 # Dofs have to be numbered by vertices, edges, faces and volume, in this order
 function _check_dof_ordering(base_ip::Interpolation)
     next_dof_index = 1
@@ -481,12 +490,10 @@ function add!(sdh::SubDofHandler, name::Symbol, ip::Interpolation)
         error("The refshape of the interpolation $(getrefshape(ip)) is incompatible with the refshape $refshape_sdh of the cells.")
     end
 
-    _check_dof_ordering(get_base_interpolation(ip))
-
     # Store in the SubDofHandler, it is collected to the parent DofHandler in close!.
+    _add_interpolation_info!(sdh, ip)
     push!(sdh.field_names, name)
     push!(sdh.field_interpolations, ip)
-    push!(sdh.field_infos, InterpolationInfo(ip))
     push!(sdh.field_n_components, n_components(ip))
     push!(sdh.field_orders, getorder(ip))
     return sdh
